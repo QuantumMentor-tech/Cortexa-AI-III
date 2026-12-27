@@ -10,6 +10,7 @@ const powerShell = path.join(windows, 'System32', 'WindowsPowerShell', 'v1.0', '
 const aliases = new Map([
   ['this-pc', 'this-pc'], ['this pc', 'this-pc'], ['my computer', 'this-pc'],
   ['chrome', 'chrome'], ['google chrome', 'chrome'],
+  ['display-settings', 'display-settings'], ['display settings', 'display-settings'],
   ['calculator', 'calculator'], ['calc', 'calculator'],
   ['whatsapp', 'whatsapp'], ['whatsapp-desktop', 'whatsapp-desktop'], ['whatsapp desktop', 'whatsapp-desktop'],
 ]);
@@ -68,7 +69,7 @@ const launchScripts = {
 };
 
 const names = {
-  'this-pc': 'This PC', chrome: 'Google Chrome', calculator: 'Calculator',
+  'this-pc': 'This PC', 'display-settings': 'Display Settings', chrome: 'Google Chrome', calculator: 'Calculator',
   whatsapp: 'WhatsApp', 'whatsapp-desktop': 'WhatsApp Desktop',
 };
 
@@ -101,6 +102,10 @@ async function openWindowsApp(appName) {
   const script = target ? launchScripts[target === 'whatsapp-desktop' ? 'whatsapp' : target] : launchInstalledApp;
   const installedName = requestedName.toLowerCase() === 'windows settings' ? 'Settings' : requestedName;
   try {
+    if (target === 'display-settings') {
+      await shell.openExternal('ms-settings:display');
+      return { success: true, result: 'Opened Windows Display Settings.' };
+    }
     const { stdout } = await run(powerShell, ['-NoProfile', '-NonInteractive', '-Command', script], {
       timeout: 15000,
       windowsHide: true,

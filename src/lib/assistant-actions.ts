@@ -6,7 +6,7 @@ type Action =
 
 const letters: Record<string, string> = { 'ای': 'E', 'ई': 'E', 'سی': 'C', 'सी': 'C', 'ڈی': 'D', 'डी': 'D', 'ایف': 'F', 'एफ': 'F', 'جی': 'G', 'जी': 'G' };
 export function parseAssistantAction(text: string): Action | undefined {
-  const command = text.trim().replace(/[.!?۔؟।]+$/u, '');
+  const command = text.trim().replace(/^(?:now|then|ab|اب|अब)\s*[,،]?\s+/iu, '').replace(/[.!?۔؟।]+$/u, '');
   const drive = command.match(/^(?:please )?(?:open|show) (?:the )?(?:drive ([a-z])\s*:?|([a-z])\s*(?::\s*(?:drive)?|drive))$/i)
     ?? command.match(/^([a-z]|ای|سی|ڈی|ایف|جی|ई|सी|डी|एफ|जी)\s*:?\s*(?:drive|ڈرائیو|ड्राइव)(?: (?:کو|को))? (?:open karo|kholo|khol do|اوپن کرو|کھولو|کھول دو|खोलो|खोल दो)$/iu);
   const letter = drive?.[1] ?? drive?.[2];

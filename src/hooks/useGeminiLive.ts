@@ -561,6 +561,7 @@ export const useGeminiLive = ({
 
     const turns = Array.isArray(payload?.turns) ? payload.turns : [];
     // [STABILITY_PATCH] Removed deprecated Realtime media interception logic
+    activeSession._resumeRequestedReply?.();
     activeSession.sendClientContent(payload);
   }, [addLog]);
 
@@ -984,6 +985,7 @@ export const useGeminiLive = ({
           addLog('info', `[UsageTracker] Armed billable voice request: ${requestId}`);
         }
 
+        sessionRef.current._resumeRequestedReply?.();
         sessionRef.current.sendRealtimeInput({ text });
 
         if (!silent) {

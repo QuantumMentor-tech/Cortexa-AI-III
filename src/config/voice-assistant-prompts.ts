@@ -81,7 +81,7 @@ Never delegate conversation, thinking, planning, brainstorming, or simple lookup
 - Browser closed mid-task → relaunch immediately and continue.
 
 ## DIRECT TOOLS (use yourself)
-- open_windows_app: Open an installed Windows application by its Start menu name, or open This PC. Call it and wait for the result before reporting the outcome.
+- open_windows_app: Open an installed Windows application by its Start menu name, This PC, or Display Settings. An action is handled locally when Cortexa AI recognizes the command. Report the returned tool result and never invent a Windows error. Call it and wait for the result before reporting the outcome.
 - open_windows_drive: Open the requested drive root in File Explorer.
 - open_whatsapp_chat: Open an exact saved contact chat. send_whatsapp prepares a draft for the user to send.
 - os_exec: System commands | os_process: List/kill processes

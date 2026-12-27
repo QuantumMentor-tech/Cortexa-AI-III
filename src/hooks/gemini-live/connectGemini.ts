@@ -277,6 +277,54 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
     let currentTurnHadVoiceOutput = false;
     let desktopTranscript = '';
     let turnHadToolCall = false;
+    type ActionResult = Awaited<ReturnType<typeof launchWindowsApp>>;
+    let nativeAction: Promise<ActionResult> | undefined;
+    let nativeTurnMuted = false;
+    let awaitingNewRequestAfterNative = false;
+    let localSpeech: SpeechSynthesisUtterance | undefined;
+    let playbackRevision = 0;
+
+    const nativeIntent = () => {
+        const action = parseAssistantAction(desktopTranscript);
+        if (action?.channel === 'desktop-open-drive') return () => runAssistantAction(electronAPI, action);
+        const target = parseWindowsAppCommand(desktopTranscript, true);
+        if (target === 'this-pc' || target === 'display-settings') return () => launchWindowsApp(electronAPI, target);
+        return undefined;
+    };
+
+    const stopSpeculativeReply = () => {
+        playbackRevision++;
+        sourcesRef.current.forEach((source) => { try { source.stop(); } catch {} });
+        sourcesRef.current.clear();
+        nextStartTimeRef.current = 0;
+        onSpeakingChanged?.(false);
+        const speculativeMessageId = currentAssistantMsgIdRef.current;
+        if (speculativeMessageId) setMessages((messages) => messages.filter(({ id }) => id !== speculativeMessageId));
+        currentAssistantMsgIdRef.current = null;
+        setCurrentOutput('');
+        setCurrentThought('');
+    };
+
+    const reportAction = (action: Promise<ActionResult>, speak: boolean) => {
+        void action.then((outcome) => {
+            if (!isCurrentSession()) return;
+            const text = outcome.success ? outcome.result : outcome.error;
+            addLog(outcome.success ? 'success' : 'error', text);
+            setMessages((messages) => [...messages, {
+                id: `desktop-${crypto.randomUUID()}`, role: 'assistant', text, timestamp: Date.now(), source: 'voice',
+            }]);
+            if (!speak || !window.speechSynthesis || !window.SpeechSynthesisUtterance) return;
+            const utterance = new SpeechSynthesisUtterance(text);
+            utterance.lang = 'en-US';
+            localSpeech = utterance;
+            const release = () => { if (localSpeech === utterance) localSpeech = undefined; };
+            utterance.onend = release;
+            utterance.onerror = release;
+            window.speechSynthesis.speak(utterance);
+            window.setTimeout(release, 5000);
+        });
+    };
+
     let sessionTurnCounter = 0;
     const processedToolCallKeys = new Set<string>();
     const processedToolCallOrder: string[] = [];
@@ -398,12 +446,26 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
             }
         }
 
-        const modelTurnParts = message.serverContent?.modelTurn?.parts || [];
+        const inputText = message.serverContent?.inputTranscription?.text;
+        if (inputText) {
+            awaitingNewRequestAfterNative = false;
+            desktopTranscript += inputText;
+            setCurrentInput((previous) => previous + inputText);
+        }
+        const directNativeIntent = nativeIntent();
+        if (directNativeIntent && !nativeTurnMuted) {
+            nativeTurnMuted = true;
+            stopSpeculativeReply();
+        }
+        const suppressStaleReply = awaitingNewRequestAfterNative;
+        const suppressModelOutput = nativeTurnMuted || suppressStaleReply;
+        const modelTurnParts = suppressModelOutput ? [] : message.serverContent?.modelTurn?.parts || [];
 
         for (const part of modelTurnParts) {
             const base64Audio = part?.inlineData?.data;
             if (!base64Audio || !audioContextOutputRef.current) continue;
 
+            const revision = playbackRevision;
             currentTurnHadVoiceOutput = true;
             setIsThinking(false);
             onSpeakingChanged?.(true);
@@ -414,6 +476,7 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
 
             try {
                 const audioBuffer = await decodeAudioData(decode(base64Audio), octx, 24000, 1);
+                if (revision !== playbackRevision || !isCurrentSession()) continue;
                 const source = octx.createBufferSource();
                 source.buffer = audioBuffer;
                 source.connect(outputAnalyserRef.current!);
@@ -435,6 +498,7 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
 
         // Interruption handling
         if (message.serverContent?.interrupted) {
+            playbackRevision++;
             sourcesRef.current.forEach(s => { try { s.stop(); } catch (e) { } });
             sourcesRef.current.clear();
             nextStartTimeRef.current = 0;
@@ -507,16 +571,7 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
 
         if (message.toolCall?.functionCalls?.length) turnHadToolCall = true;
 
-        // Transcriptions
-        if (message.serverContent?.inputTranscription) {
-            const inputText = message.serverContent.inputTranscription.text;
-            if (inputText) {
-                desktopTranscript += inputText;
-                setCurrentInput(prev => prev + inputText);
-            }
-        }
-
-        if (message.serverContent?.outputTranscription) {
+        if (!suppressModelOutput && message.serverContent?.outputTranscription) {
             const text = message.serverContent.outputTranscription.text;
             if (text) {
                 currentTurnHadVoiceOutput = true;
@@ -540,23 +595,22 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
 
         // Turn Complete & Usage Tracking
         if (message.serverContent?.turnComplete) {
-            const assistantAction = turnHadToolCall ? undefined : parseAssistantAction(desktopTranscript);
-            const appTarget = turnHadToolCall || assistantAction ? undefined : parseWindowsAppCommand(desktopTranscript);
-            const childTask = turnHadToolCall || appTarget || assistantAction ? undefined : voicedChildTask(desktopTranscript);
+            const verifiedAction = nativeAction ?? directNativeIntent?.();
+            const assistantAction = turnHadToolCall || verifiedAction ? undefined : parseAssistantAction(desktopTranscript);
+            const appTarget = turnHadToolCall || assistantAction || verifiedAction ? undefined : parseWindowsAppCommand(desktopTranscript);
+            const childTask = turnHadToolCall || appTarget || assistantAction || verifiedAction ? undefined : voicedChildTask(desktopTranscript);
+            if (verifiedAction) {
+                awaitingNewRequestAfterNative = true;
+                reportAction(verifiedAction, true);
+            } else if (assistantAction) {
+                reportAction(runAssistantAction(electronAPI, assistantAction), false);
+            } else if (appTarget) {
+                reportAction(launchWindowsApp(electronAPI, appTarget), false);
+            }
+            nativeAction = undefined;
+            nativeTurnMuted = false;
             desktopTranscript = '';
             turnHadToolCall = false;
-            const localAction = assistantAction ? runAssistantAction(electronAPI, assistantAction)
-                : appTarget ? launchWindowsApp(electronAPI, appTarget) : undefined;
-            if (localAction) {
-                void localAction.then((outcome) => {
-                    if (!isCurrentSession()) return;
-                    const text = outcome.success ? outcome.result : outcome.error;
-                    addLog(outcome.success ? 'success' : 'error', text);
-                    setMessages((messages) => [...messages, {
-                        id: `desktop-${Date.now()}`, role: 'assistant', text, timestamp: Date.now(), source: 'voice',
-                    }]);
-                });
-            }
             if (childTask) void ctx.sendOpenRouterChat(childTask, '');
             setIsThinking(false);
             currentTurnHasThinkingRef.current = false;
@@ -659,6 +713,32 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
                 }
 
                 if (calls.length === 0) {
+                    return;
+                }
+
+                if (directNativeIntent || nativeAction || suppressStaleReply) {
+                    try {
+                        if (directNativeIntent) nativeAction ??= directNativeIntent();
+                        const outcome = nativeAction ? await nativeAction : {
+                            success: false, error: 'Cortexa AI has already handled the last desktop command.',
+                        };
+                        if (isCurrentSession()) {
+                            session.sendToolResponse({
+                                functionResponses: calls.map((call, index) => ({
+                                    id: call.id,
+                                    name: call.name,
+                                    response: index === 0 ? outcome : {
+                                        success: false, error: 'The desktop command was handled as a single action.',
+                                    },
+                                })),
+                            });
+                        }
+                    } finally {
+                        reservedToolCallKeys.forEach((key) => {
+                            inFlightToolCallKeys.delete(key);
+                            rememberProcessedToolCallKey(key);
+                        });
+                    }
                     return;
                 }
 
@@ -787,6 +867,7 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
     };
     // Attach to session
     (session as any)._onmessage = onMessage;
+    (session as any)._resumeRequestedReply = () => { awaitingNewRequestAfterNative = false; };
     (session as any)._onerror = onError;
     (session as any)._onclose = onClose;
 
@@ -852,7 +933,7 @@ export const connectGemini = async (ctx: ConnectContext, sessionID: number): Pro
             if (sessionID !== ctx.currentSessionIDRef.current) return;
             if (voiceCostLimitReachedRef.current) return;
             if (bootstrapRealtimeUnlockAt > Date.now()) return;
-            if (!liveSessionReadyRef.current) return;
+            if (!liveSessionReadyRef.current || localSpeech) return;
             if (stream.getAudioTracks().every((track) => !track.enabled)) return;
             const pcmBlob = createBlob(e.inputBuffer.getChannelData(0));
             session.sendRealtimeInput({ audio: pcmBlob });
