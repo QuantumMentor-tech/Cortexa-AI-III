@@ -14,7 +14,7 @@
     "download:browser": "node scripts/download-browser.js"
   },
   "keywords": [],
-  "license": "ISC",
+  "license": "MIT",
   "type": "commonjs",
   "dependencies": {
     "@google/genai": "^1.41.0",

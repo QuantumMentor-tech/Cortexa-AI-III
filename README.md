@@ -14,6 +14,8 @@ This is a desktop application built with Electron, React, TypeScript, and Tailwi
 
 ## How to Run
 
+On Windows, double-click `run.bat` to build and launch Cortexa AI.
+
 1. **Install Dependencies** (if you haven't already):
    ```bash
    npm install
